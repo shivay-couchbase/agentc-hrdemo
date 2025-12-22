@@ -25,15 +25,14 @@ import agentc
 from agentc import Catalog, Span
 import httpx
 from dotenv import load_dotenv
-from couchbase.auth import PasswordAuthenticator
-from couchbase.cluster import Cluster
-from couchbase.options import ClusterOptions
 from couchbase.management.search import SearchIndex
 from langchain.agents import AgentExecutor, create_react_agent
 from langchain_core.prompts import PromptTemplate
 from langchain_core.tools import Tool
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 from tqdm import tqdm
+
+from utils.db import get_cluster_connection
 
 # Setup logging
 logging.basicConfig(
@@ -183,13 +182,9 @@ class CouchbaseClient:
     def connect(self):
         """Establish connection to Couchbase cluster."""
         try:
-            auth = PasswordAuthenticator(self.username, self.password)
-            options = ClusterOptions(auth)
-            options.apply_profile("wan_development")
-
-            self.cluster = Cluster(self.conn_string, options)
-            self.cluster.wait_until_ready(timedelta(seconds=20))
-            logger.info("✅ Successfully connected to Couchbase")
+            self.cluster = get_cluster_connection()
+            if not self.cluster:
+                 raise ConnectionError("Failed to connect to Couchbase")
             return self.cluster
         except Exception as e:
             raise ConnectionError(f"Failed to connect to Couchbase: {e}")

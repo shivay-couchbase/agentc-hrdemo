@@ -10,31 +10,11 @@ from datetime import timedelta
 from pathlib import Path
 
 from pypdf import PdfReader
-from couchbase.cluster import Cluster
-from couchbase.auth import PasswordAuthenticator
-from couchbase.options import ClusterOptions
 from langchain_couchbase.vectorstores import CouchbaseVectorStore
 from tqdm import tqdm
+from utils.db import get_cluster_connection
 
 logger = logging.getLogger(__name__)
-
-
-def get_cluster_connection():
-    """Get a fresh cluster connection."""
-    try:
-        auth = PasswordAuthenticator(
-            username=os.getenv("CB_USERNAME", "Administrator"),
-            password=os.getenv("CB_PASSWORD", "password"),
-        )
-        options = ClusterOptions(authenticator=auth)
-        options.apply_profile("wan_development")
-
-        cluster = Cluster(os.getenv("CB_CONN_STRING", "couchbase://localhost"), options)
-        cluster.wait_until_ready(timedelta(seconds=15))
-        return cluster
-    except Exception as e:
-        logger.error(f"Could not connect to Couchbase cluster: {str(e)}")
-        return None
 
 
 def extract_text_from_pdf(pdf_path: str) -> str:

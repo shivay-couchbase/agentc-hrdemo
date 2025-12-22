@@ -26,9 +26,6 @@ from dotenv import load_dotenv
 
 # Import agent components - Updated for v1.0.0
 from agentc import Catalog, Span
-from couchbase.auth import PasswordAuthenticator
-from couchbase.cluster import Cluster
-from couchbase.options import ClusterOptions
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 
 # Import our HR agent modules
@@ -234,12 +231,23 @@ async def match_candidates(request: JobMatchRequest):
 
     try:
         import time
+        import concurrent.futures
         start_time = time.time()
 
         logger.info(f"🔍 Processing job match request: {request.job_description[:100]}...")
 
-        # Run the agent
-        response = agent_executor.invoke({"input": request.job_description})
+        # Run the agent with timeout using thread pool
+        def run_agent():
+            return agent_executor.invoke({"input": request.job_description})
+        
+        # Execute with 60 second timeout
+        with concurrent.futures.ThreadPoolExecutor() as executor:
+            future = executor.submit(run_agent)
+            try:
+                response = future.result(timeout=60)
+            except concurrent.futures.TimeoutError:
+                logger.warning("⏰ Agent execution timed out after 60 seconds")
+                response = {"output": "Search timed out. Please try a shorter query.", "intermediate_steps": []}
 
         # Extract the agent's response
         agent_output = response.get("output", "")
@@ -249,13 +257,14 @@ async def match_candidates(request: JobMatchRequest):
         # The agent should have called the search tool which returns candidate data
         candidates = []
 
-        # Look through intermediate steps to find tool results
+        # Look through intermediate steps to find tool results (PRIORITIZE THIS)
         for step in intermediate_steps:
             if len(step) >= 2:
                 action, observation = step
                 if "search_candidates_vector" in str(action):
                     # Parse the observation text to extract candidate info
-                    candidates_data = parse_candidates_from_text(observation)
+                    logger.info(f"📋 Found search results in intermediate steps")
+                    candidates_data = parse_candidates_from_text(str(observation))
                     candidates.extend(candidates_data)
 
         # If no candidates from intermediate steps, try to parse from final output
@@ -268,7 +277,7 @@ async def match_candidates(request: JobMatchRequest):
 
         return JobMatchResponse(
             candidates=candidates,
-            agent_reasoning=agent_output,
+            agent_reasoning=agent_output if agent_output else "Results extracted from vector search. See candidates below.",
             total_found=len(candidates),
             query_time_seconds=round(query_time, 2),
         )
@@ -561,6 +570,55 @@ async def get_stats():
 
     except Exception as e:
         logger.exception(f"❌ Error getting stats: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/search", response_model=JobMatchResponse)
+async def search_candidates_direct(request: JobMatchRequest):
+    """
+    Direct vector search for candidates (FAST - bypasses agent reasoning).
+    
+    This endpoint directly calls the vector search tool without the ReAct agent loop,
+    providing near-instant results.
+    """
+    if embeddings is None or couchbase_client is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Services not initialized. Please check server logs."
+        )
+
+    try:
+        import time
+        start_time = time.time()
+
+        logger.info(f"⚡ Direct search request: {request.job_description[:100]}...")
+
+        # Import the search tool directly
+        from tools.search_candidates_vector import search_candidates_vector
+        
+        # Call the search tool directly
+        results = search_candidates_vector(
+            job_description=request.job_description,
+            num_results=request.num_results,
+            embeddings_client=embeddings,
+        )
+
+        # Parse the results
+        candidates = parse_candidates_from_text(results)
+
+        query_time = time.time() - start_time
+
+        logger.info(f"⚡ Direct search found {len(candidates)} candidates in {query_time:.2f}s")
+
+        return JobMatchResponse(
+            candidates=candidates,
+            agent_reasoning=f"Direct vector search completed. Found {len(candidates)} matching candidates based on semantic similarity to your job description.",
+            total_found=len(candidates),
+            query_time_seconds=round(query_time, 2),
+        )
+
+    except Exception as e:
+        logger.exception(f"❌ Error in direct search: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
